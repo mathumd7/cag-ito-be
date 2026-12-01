@@ -1,0 +1,106 @@
+spring:
+  application:
+    name: vendordoc-backend
+  profiles:
+    active: local
+
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+      indent-output: false
+    deserialization:
+      fail-on-unknown-properties: false
+    default-property-inclusion: non_null
+
+  servlet:
+    multipart:
+      max-file-size: 25MB
+      max-request-size: 30MB
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        format_sql: false
+        jdbc:
+          batch_size: 25
+          order_inserts: true
+          order_updates: true
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    validate-on-migrate: true
+
+server:
+  port: 8080
+  shutdown: graceful
+  servlet:
+    context-path: /
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: when_authorized
+      probes:
+        enabled: true
+  info:
+    env:
+      enabled: true
+
+documatch:
+  cors:
+    allowed-origins:
+      - "http://localhost:*"
+      - "http://127.0.0.1:*"
+      - "https://*.devopslabs.tech"
+      - "https://inv.devopslabs.tech"
+      - "*"
+    allowed-methods:
+      - GET
+      - POST
+      - PUT
+      - PATCH
+      - DELETE
+      - OPTIONS
+    allowed-headers:
+      - "*"
+    exposed-headers:
+      - "X-Correlation-ID"
+      - "Content-Disposition"
+    allow-credentials: true
+    max-age: 3600
+  storage:
+    base-path: ${STORAGE_BASE_PATH:./data/storage}
+    max-file-size-mb: 25
+  processing:
+    async-enabled: true
+    core-pool-size: 4
+    max-pool-size: 10
+    queue-capacity: 100
+  ai:
+    enabled: ${DOCUMATCH_AI_ENABLED:true}
+    provider: ${DOCUMATCH_AI_PROVIDER:${AI_PROVIDER:bedrock}}
+    api-key: ${DOCUMATCH_AI_API_KEY:${AI_API_KEY:${AWS_ACCESS_KEY_ID:}}}
+    secret-key: ${DOCUMATCH_AI_SECRET_KEY:${AI_SECRET_KEY:${AWS_SECRET_ACCESS_KEY:}}}
+    region: ${DOCUMATCH_AI_REGION:${AWS_REGION:${AWS_DEFAULT_REGION:us-east-1}}}
+    model: ${DOCUMATCH_AI_MODEL:${AIRISK_BEDROCK_MODEL:${BEDROCK_MODEL:${AI_MODEL:global.anthropic.claude-opus-4-6-v1}}}}
+    api-url: ${DOCUMATCH_AI_API_URL:${AI_API_URL:}}
+    timeout-seconds: ${DOCUMATCH_AI_TIMEOUT_SECONDS:45}
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} [traceId=%X{correlationId:-none}] - %msg%n"
+  level:
+    root: INFO
+    com.company.vendordoc: INFO
+    org.springframework.web: INFO
+    org.hibernate.SQL: WARN
