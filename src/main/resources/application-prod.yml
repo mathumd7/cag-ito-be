@@ -47,5 +47,5 @@ documatch:
       - "https://*.devopslabs.tech"
       - "https://inv.devopslabs.tech"
       - "http://localhost:*"
-      - "*"
+      - "http://18.142.251.149"
 
