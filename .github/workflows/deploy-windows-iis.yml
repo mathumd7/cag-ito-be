@@ -1,0 +1,126 @@
+name: Build and deploy to Windows IIS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vendordoc-production
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: [self-hosted, Windows, X64]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build and test
+        shell: powershell
+        run: .\mvnw.cmd -B clean verify
+
+      - name: Prepare deployment files
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $jars = @(Get-ChildItem -Path 'target' -Filter '*.jar' -File | Where-Object { $_.Name -notlike '*.original' })
+          if ($jars.Count -ne 1) {
+            throw "Expected exactly one executable JAR in target; found $($jars.Count)."
+          }
+
+          $deployDirectory = Join-Path $env:RUNNER_TEMP 'iis-deploy'
+          New-Item -ItemType Directory -Path $deployDirectory -Force | Out-Null
+          Copy-Item -LiteralPath $jars[0].FullName -Destination (Join-Path $deployDirectory 'app.jar') -Force
+          Copy-Item -LiteralPath 'deploy/iis/web.config' -Destination (Join-Path $deployDirectory 'web.config') -Force
+          Write-Host "Confirmed Maven output: $($jars[0].FullName)"
+
+      - name: Deploy to IIS and restart backend
+        shell: powershell
+        env:
+          IIS_SITE_PATH: ${{ vars.IIS_SITE_PATH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:IIS_SITE_PATH)) {
+            throw 'Repository variable IIS_SITE_PATH is required.'
+          }
+
+          $destination = [System.IO.Path]::GetFullPath($env:IIS_SITE_PATH)
+          $webRoot = [System.IO.Path]::GetFullPath('C:\inetpub\wwwroot').TrimEnd('\') + '\'
+          if (-not $destination.StartsWith($webRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "IIS_SITE_PATH must be a dedicated directory below C:\inetpub\wwwroot; got '$destination'."
+          }
+          if (-not (Test-Path -LiteralPath $destination -PathType Container)) {
+            throw "Deployment directory does not exist: $destination. Create it and configure the IIS site first."
+          }
+
+          $serviceName = 'VendorDocBackend'
+          $null = Get-Service -Name $serviceName -ErrorAction Stop
+          $source = Join-Path $env:RUNNER_TEMP 'iis-deploy'
+          $jarPath = Join-Path $destination 'app.jar'
+          $hadPreviousJar = Test-Path -LiteralPath $jarPath -PathType Leaf
+          $rollbackDirectory = 'C:\ProgramData\VendorDoc\rollback'
+          $backupPath = Join-Path $rollbackDirectory ("app-{0}.jar" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+
+          if ($hadPreviousJar) {
+            if (-not (Test-Path -LiteralPath $rollbackDirectory -PathType Container)) {
+              throw "Rollback directory does not exist: $rollbackDirectory. Create it and grant the runner service account Modify permission."
+            }
+            New-Item -ItemType Directory -Path $rollbackDirectory -Force | Out-Null
+            Copy-Item -LiteralPath $jarPath -Destination $backupPath -Force
+          }
+
+          try {
+            Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
+            $service = Get-Service -Name $serviceName
+            $service.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(60))
+
+            & robocopy.exe $source $destination 'app.jar' 'web.config' /R:2 /W:2 /NFL /NDL /NJH /NJS
+            $robocopyCode = $LASTEXITCODE
+            if ($robocopyCode -ge 8) {
+              throw "Robocopy failed with exit code $robocopyCode."
+            }
+            $global:LASTEXITCODE = 0
+
+            Start-Service -Name $serviceName
+            $healthy = $false
+            $deadline = (Get-Date).AddSeconds(90)
+            do {
+              try {
+                $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/actuator/health' -UseBasicParsing -TimeoutSec 5
+                if ($response.StatusCode -eq 200) {
+                  $healthy = $true
+                  break
+                }
+              } catch {
+                # The application can need several seconds to initialize after service start.
+              }
+              Start-Sleep -Seconds 5
+            } while ((Get-Date) -lt $deadline)
+
+            if (-not $healthy) {
+              throw 'Backend did not return HTTP 200 from /actuator/health within 90 seconds.'
+            }
+            Write-Host "Deployment healthy at $destination (Robocopy exit code $robocopyCode)."
+          } catch {
+            Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
+            if ($hadPreviousJar -and (Test-Path -LiteralPath $backupPath -PathType Leaf)) {
+              Copy-Item -LiteralPath $backupPath -Destination $jarPath -Force
+              Start-Service -Name $serviceName
+              Write-Warning "Restored previous JAR from $backupPath. Confirm service health before considering rollback complete."
+            } else {
+              Write-Warning 'No previous JAR was available to restore; backend service was left stopped.'
+            }
+            throw
+          }
