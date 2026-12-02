@@ -122,7 +122,10 @@ class AiDocumentExtractionLiveTest {
         assertThat(invResp.getInvoiceNumber()).isEqualTo("INV-BEDROCK-777");
         assertThat(invResp.getTotalAmount()).isEqualByComparingTo(new BigDecimal("15250.00"));
 
-        // 3. Automated Reconciliation Check
+        // 3. Approve the extracted invoice to trigger automated reconciliation
+        invResp = invoiceService.confirmInvoice(invResp.getId());
+        assertThat(invResp.getApprovalStatus()).isEqualTo("Approved");
+
         Optional<Reconciliation> recOpt = reconciliationRepository.findByInvoiceId(invResp.getId());
         assertThat(recOpt).isPresent();
         Reconciliation rec = recOpt.get();
